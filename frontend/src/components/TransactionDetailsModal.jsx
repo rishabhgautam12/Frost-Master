@@ -20,9 +20,8 @@ function PartyCard({ title, party = {} }) {
 export default function TransactionDetailsModal({ record, type, onClose }) {
   if (!record) return null;
   const isSale = type === "sale";
-  const isQuotation = type === "quotation";
-  const number = isSale ? record.invoiceNo : isQuotation ? record.quotationNo : record.orderNo;
-  const documentTitle = isSale ? "Sale" : isQuotation ? "Quotation" : "Order";
+  const number = isSale ? record.invoiceNo : record.orderNo;
+  const documentTitle = isSale ? "Sale" : "Order";
   const details = record.invoiceDetails || {};
   const partyName = record.customer?.name || record.customerName || "Walk-in";
   const payments = record.payments || [];
@@ -61,7 +60,7 @@ export default function TransactionDetailsModal({ record, type, onClose }) {
       text("GSTIN/UIN: 07AAECF4100D1ZC",475,84,17,700,"#0f1535");
     }
     rect(0,companyHeaderHeight,width,100,"#4c1d95");
-    text(isSale ? "SALE INVOICE" : isQuotation ? "QUOTATION" : "ORDER DETAILS",pad,companyHeaderHeight+38,13,800,"#ddd6fe"); text(number,pad,companyHeaderHeight+72,27,900,"#fff");
+    text(isSale ? "SALE INVOICE" : "ORDER DETAILS",pad,companyHeaderHeight+38,13,800,"#ddd6fe"); text(number,pad,companyHeaderHeight+72,27,900,"#fff");
     text(date(record.date),width-pad,companyHeaderHeight+45,15,700,"#fff","right"); text(record.status || "",width-pad,companyHeaderHeight+70,12,800,"#d1fae5","right");
     const top=companyHeaderHeight+125, cardW=(width-pad*2-16)/2;
     rect(pad,top,cardW,122,"#fff","#d9deea"); rect(pad+cardW+16,top,cardW,122,"#fff","#d9deea");
@@ -92,7 +91,7 @@ export default function TransactionDetailsModal({ record, type, onClose }) {
         y+=145;
       }
     }
-    const link=document.createElement("a");link.download=`${safeName(number)}-${isSale?"sale":isQuotation?"quotation":"order"}.png`;link.href=canvas.toDataURL("image/png");link.click();
+    const link=document.createElement("a");link.download=`${safeName(number)}-${isSale?"sale":"order"}.png`;link.href=canvas.toDataURL("image/png");link.click();
   };
 
   return <Modal open wide title={`${documentTitle} Details - ${number}`} onClose={onClose}>
@@ -101,7 +100,7 @@ export default function TransactionDetailsModal({ record, type, onClose }) {
       <img src={frostMasterLogo} alt="Frost Master" style={{width:300,maxWidth:"48%",height:"auto"}} />
       <div style={{color:"#0f1535",lineHeight:1.5}}><div style={{fontSize:18,fontWeight:900}}>FROST MASTER PRIVATE LIMITED</div><div><strong>GSTIN/UIN:</strong> 07AAECF4100D1ZC</div></div>
     </div>}
-    <div style={{ background:"#4c1d95", color:"#fff", borderRadius:9, padding:18, display:"flex", justifyContent:"space-between", gap:12, marginBottom:14 }}><div><div style={{ color:"#ddd6fe", fontSize:10, fontWeight:800 }}>{isSale ? "SALE INVOICE" : isQuotation ? "QUOTATION" : "ORDER"}</div><div style={{ fontSize:22, fontWeight:900 }}>{number}</div><div>{partyName}</div></div><div style={{ textAlign:"right" }}><div>{date(record.date)}</div><div style={{ marginTop:7 }}><Badge color={record.status === "Paid" || record.status === "Converted" ? "green" : "yellow"}>{record.status}</Badge></div></div></div>
+    <div style={{ background:"#4c1d95", color:"#fff", borderRadius:9, padding:18, display:"flex", justifyContent:"space-between", gap:12, marginBottom:14 }}><div><div style={{ color:"#ddd6fe", fontSize:10, fontWeight:800 }}>{isSale ? "SALE INVOICE" : "ORDER"}</div><div style={{ fontSize:22, fontWeight:900 }}>{number}</div><div>{partyName}</div></div><div style={{ textAlign:"right" }}><div>{date(record.date)}</div><div style={{ marginTop:7 }}><Badge color={record.status === "Paid" || record.status === "Converted" ? "green" : "yellow"}>{record.status}</Badge></div></div></div>
     <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(270px,1fr))", gap:12, marginBottom:12 }}><PartyCard title="Buyer (Bill To)" party={{name:partyName,...details.billTo}} /><PartyCard title="Consignee (Ship To)" party={{name:partyName,...details.shipTo}} /></div>
     <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))", gap:8, background:"#f5f3ff", border:"1px solid #a5f3fc", padding:12, borderRadius:8, marginBottom:12 }}>{[["E-Way Bill No.",details.eWayBillNo],["Sale Made By",record.salesEmployee?.name || record.salesEmployeeName],["Incentive",isSale ? `${record.incentivePercent || 0}% (${money(record.incentiveAmount)})` : "Calculated after conversion"],["Incentive Product Value",isSale ? money(record.incentiveBaseAmount ?? (record.items || []).reduce((sum,item) => sum + ((+item.rate || 0) * (+item.qty || 0)), 0)) : "-"],...(type === "order" ? [["Promise Date",record.promiseDate ? date(record.promiseDate) : "-"],["Expected Date",record.expectedDate ? date(record.expectedDate) : "-"],["Dispatch",record.readyToDispatch ? `Ready${record.readyByName ? ` (by ${record.readyByName})` : ""}` : "Not ready"]] : []),["Dispatched Through",details.dispatchedThrough],["Destination",details.destination],["Motor Vehicle No.",details.motorVehicleNo],["Payment Mode",record.paymentMode],["Sale Type",record.saleType]].map(([label,value])=><div key={label}><div style={{fontSize:9,fontWeight:800,color:"#6b7392",textTransform:"uppercase"}}>{label}</div><strong>{display(value)}</strong></div>)}</div>
     <div style={{ overflowX:"auto", marginBottom:14 }}><table style={{ width:"100%", minWidth:950, borderCollapse:"collapse", fontSize:11 }}><thead><tr>{["Product","HSN Code","Type","Description","Warehouse","Qty","Rate","Billing Rate","Discount","GST","Transport","Incentive","Total"].map(h=><th key={h} style={{padding:8,background:"#e6e9f2",textAlign:"left"}}>{h}</th>)}</tr></thead><tbody>{(record.items||[]).map((item,i)=>{const total=(+item.total||0)+(+item.gstAmount||0)+(+item.transportAmount||0)+(+item.transportGstAmount||0);return <tr key={item._id||i}>{[item.productName||item.product?.name||"Product",item.hsnCode||item.product?.hsnCode||"-",item.productType||"Manufacturing",item.description||"-",item.warehouse||"-",item.qty,money(item.rate),money(item.billingRate),`${item.discount||0}%`,`${item.gstRate||0}%`,money(item.transportAmount),isSale?`${item.incentivePercent||0}% (${money(item.incentiveAmount)})`:"-",money(total)].map((v,j)=><td key={j} style={{padding:8,borderBottom:"1px solid #e6e9f2"}}>{v}</td>)}</tr>})}</tbody></table></div>

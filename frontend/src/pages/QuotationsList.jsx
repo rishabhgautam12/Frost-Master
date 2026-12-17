@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { PageTitle, Btn, TableWrap, Th, Td, LoadingSpinner, ErrorMsg, EmptyState, Modal, FormGroup, FormInput, SuccessToast, ItemsSummary } from "../components/Shared";
 import { salesAPI } from "../services/api";
 import { OrderEditModal } from "./OrdersList";
-import TransactionDetailsModal from "../components/TransactionDetailsModal";
+import QuotationModal from "../components/QuotationModal";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -65,7 +65,7 @@ export default function QuotationsList({ navigate }) {
       </tr>)}</tbody>
     </table></TableWrap>}
     {editing && <OrderEditModal order={editing} documentName="Quotation" updateRecord={salesAPI.updateQuotation} onClose={() => setEditing(null)} onDone={done} />}
-    {viewing && <TransactionDetailsModal record={viewing} type="quotation" onClose={() => setViewing(null)} />}
+    {viewing && <QuotationModal record={viewing} onClose={() => setViewing(null)} />}
     <Modal open={!!converting} title={`Convert ${converting?.quotationNo || "Quotation"} to Order`} onClose={() => !saving && setConverting(null)}>
       <div style={{color:"#6b7392",marginBottom:12}}>A new order will be created with all quotation details. This quotation will then be removed from the active list.</div>
       <FormGroup label="Order Date"><FormInput type="date" value={orderDate} onChange={e => setOrderDate(e.target.value)} /></FormGroup>
