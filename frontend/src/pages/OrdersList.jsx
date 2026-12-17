@@ -3,6 +3,7 @@ import { PageTitle, Btn, Badge, TableWrap, Th, Td, LoadingSpinner, ErrorMsg, Emp
 import { salesAPI, customerAPI, productAPI, employeeAPI } from "../services/api";
 import InvoiceDetailsFields, { partyDetailsFromCustomer } from "../components/InvoiceDetailsFields";
 import TransactionDetailsModal from "../components/TransactionDetailsModal";
+import OrderItemStatus, { orderProgress } from "../components/OrderItemStatus";
 import RefundModal, { RefundHistory } from "../components/RefundModal";
 import { downloadCSV } from "../services/csvExport";
 import {
@@ -45,6 +46,7 @@ const shortDate = value => new Date(value).toLocaleDateString("en-IN", { day: "2
 // Delivery status of an open order against its expected date.
 const daysBetween = (fromIso, toIso) => Math.round((new Date(toIso) - new Date(fromIso)) / 86400000);
 const deliveryInfo = o => {
+  if (o.status === "Open" && orderProgress(o).state === "dispatched") return { state: "sent" };
   if (o.status !== "Open" || !o.expectedDate) return { state: o.status === "Open" ? "nodate" : "closed" };
   const diff = daysBetween(today(), dateInput(o.expectedDate)); // >0 days left, <0 days late
   if (diff < 0) return { state: "overdue", days: -diff };
@@ -56,12 +58,19 @@ const DELIVERY_FILTERS = [
   { value: "overdue", label: "Overdue" },
   { value: "today", label: "Due today" },
   { value: "soon", label: "Due in 3 days" },
-  { value: "ready", label: "Ready to dispatch" },
+  { value: "process", label: "Under process" },
+  { value: "partial", label: "Partly dispatched" },
+  { value: "ready", label: "Items ready to dispatch" },
+  { value: "dispatched", label: "All items dispatched" },
   { value: "nodate", label: "No expected date" },
 ];
+const hasReady = o => o.status === "Open" && orderProgress(o).ready > 0;
 const matchesDelivery = (o, filter) => {
   if (!filter) return true;
-  if (filter === "ready") return !!o.readyToDispatch;
+  const progress = orderProgress(o);
+  if (filter === "ready") return hasReady(o);
+  if (filter === "partial") return o.status === "Open" && progress.sentQty > 0 && progress.state !== "dispatched";
+  if (filter === "process" || filter === "dispatched") return o.status === "Open" && (progress.state === "dispatched") === (filter === "dispatched");
   return deliveryInfo(o).state === filter;
 };
 
@@ -145,6 +154,7 @@ export function OrderEditModal({ order, onClose, onDone, documentName="Order", u
     ...(documentName === "Order" ? { promiseDate: dateInput(order.promiseDate), expectedDate: dateInput(order.expectedDate) } : {}),
   });
   const [items, setItems] = useState((order.items || []).map(item => ({
+    _id: item._id, dispatchedQty: item.dispatchedQty || 0, // keeps item tracking attached to its line
     product: item.product?._id || item.product || "", description: item.description || "", warehouse: item.warehouse || "Main Warehouse",
     qty: item.qty || 1, rate: item.rate ?? "", billingRate: item.billingRate ?? item.rate ?? "", discount: item.discount || 0,
     gstRate: item.gstRate ?? 18, transportAmount: item.transportAmount || 0, transportGstRate: item.transportGstRate || 0,
@@ -214,15 +224,15 @@ export function OrderEditModal({ order, onClose, onDone, documentName="Order", u
           {["Product","Description","Warehouse","Qty","Rate","Billing Rate","Disc. %","GST %","Transport","Trans. GST %","Total",""].map(x => <div key={x}>{x}</div>)}
         </div>
         {items.map((item, index) => <div key={index} style={{ display:"grid", gridTemplateColumns:"190px 130px 130px 60px 85px 85px 70px 65px 85px 75px 85px 35px", gap:6, padding:8, borderTop:"1px solid #e6e9f2", alignItems:"start" }}>
-          <select value={item.product} onChange={e => changeItem(index,"product",e.target.value)} style={{ padding:6, minWidth:0 }}><option value="">Select product</option>{products.map(p => <option key={p._id} value={p._id}>{p.name} | {p.modelNumber}</option>)}</select>
+          <select value={item.product} disabled={item.dispatchedQty > 0} title={item.dispatchedQty > 0 ? "Part of this item is already dispatched" : undefined} onChange={e => changeItem(index,"product",e.target.value)} style={{ padding:6, minWidth:0 }}><option value="">Select product</option>{products.map(p => <option key={p._id} value={p._id}>{p.name} | {p.modelNumber}</option>)}</select>
           <textarea rows="2" value={item.description} onChange={e => changeItem(index,"description",e.target.value)} style={{ padding:6, resize:"vertical" }} />
           <input value={item.warehouse} onChange={e => changeItem(index,"warehouse",e.target.value)} />
-          {[["qty",1],["rate",0],["billingRate",0],["discount",0]].map(([key,min]) => <input key={key} type="number" min={min} value={item[key]} onChange={e => changeItem(index,key,e.target.value)} style={{ minWidth:0, padding:6 }} />)}
+          {[["qty",item.dispatchedQty || 1],["rate",0],["billingRate",0],["discount",0]].map(([key,min]) => <input key={key} type="number" min={min} value={item[key]} onChange={e => changeItem(index,key,e.target.value)} style={{ minWidth:0, padding:6 }} />)}
           <select value={item.gstRate} onChange={e => changeItem(index,"gstRate",e.target.value)}>{[0,5,9,12,18,28].map(x => <option key={x} value={x}>{x}%</option>)}</select>
           <input type="number" min="0" value={item.transportAmount} onChange={e => changeItem(index,"transportAmount",e.target.value)} style={{ minWidth:0, padding:6 }} />
           <select value={item.transportGstRate} onChange={e => changeItem(index,"transportGstRate",e.target.value)}>{[0,5,12,18,28].map(x => <option key={x} value={x}>{x}%</option>)}</select>
           <strong style={{ paddingTop:7 }}>₹{itemTotal(item).toFixed(2)}</strong>
-          <button onClick={() => removeItem(index)} style={{ border:0, background:"#fdeceb", color:"#a33a35", height:30, cursor:"pointer" }}>×</button>
+          <button onClick={() => removeItem(index)} disabled={item.dispatchedQty > 0} title={item.dispatchedQty > 0 ? "Dispatched items cannot be removed" : "Remove item"} style={{ opacity:item.dispatchedQty > 0 ? 0.4 : 1, border:0, background:"#fdeceb", color:"#a33a35", height:30, cursor:"pointer" }}>×</button>
         </div>)}
         <div style={{ padding:8 }}><Btn sm color="blue" onClick={addItem}>+ Add Item</Btn></div>
       </div>
@@ -244,6 +254,8 @@ export default function OrdersList({ navigate, view = "all" }) {
   const [converting, setConverting] = useState(null);
   const [editing, setEditing] = useState(null);
   const [viewing, setViewing] = useState(null);
+  const [statusOrder, setStatusOrder] = useState(null);
+  const [confirmDispatch, setConfirmDispatch] = useState(false);
   const [advanceOrder, setAdvanceOrder] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [refundOrder, setRefundOrder] = useState(null);
@@ -270,7 +282,7 @@ export default function OrdersList({ navigate, view = "all" }) {
 
   // ── Filtering ──
   const range = periodRange(period, customFrom, customTo);
-  const sourceOrders = isReadyView ? orders.filter(o => o.readyToDispatch && o.status === "Open") : orders;
+  const sourceOrders = isReadyView ? orders.filter(hasReady) : orders;
   const salespeople = [...new Set(sourceOrders.map(salespersonOf).filter(Boolean))].sort();
   const baseOrders = sourceOrders.filter(o =>
     inPeriod(o.date, range)
@@ -295,7 +307,7 @@ export default function OrdersList({ navigate, view = "all" }) {
     setSearch(""); setStage(""); setPeriod("all"); setCustomFrom(""); setCustomTo(""); setSaleType(""); setSalesperson(""); setDelivery("");
   };
   const overdueCount = sourceOrders.filter(o => deliveryInfo(o).state === "overdue").length;
-  const readyTotal = orders.filter(o => o.readyToDispatch && o.status === "Open").length;
+  const readyTotal = orders.filter(hasReady).length;
 
   const setReady = async (order, ready) => {
     setMarkingId(order._id);
@@ -312,14 +324,25 @@ export default function OrdersList({ navigate, view = "all" }) {
   const balanceTotal = liveOrders.reduce((sum, o) => sum + orderBalance(o), 0);
   const readyCount = liveOrders.filter(o => orderStage(o) === "paid").length;
 
+  const itemsSaved = (order, message) => {
+    const merged = { ...statusOrder, ...order };
+    setOrders(prev => prev.map(o => o._id === order._id ? { ...o, ...order } : o));
+    setStatusOrder(merged);
+    setViewing(v => v?._id === order._id ? merged : v);
+    setToast(message); setTimeout(() => setToast(""), 3000);
+  };
+  const convertPending = converting ? orderProgress(converting) : null;
+  const mustConfirm = !!convertPending && convertPending.tracked && convertPending.notReady > 0;
+
   const openConvert = order => {
+    setConfirmDispatch(false);
     setConverting(order);
     setForm({ date: today(), paymentMode: order.paymentMode || "Credit", amountPaid: "" });
   };
   const convert = async () => {
     setSaving(true);
     try {
-      const res = await salesAPI.convertOrder(converting._id, { ...form, amountPaid: +form.amountPaid || 0 });
+      const res = await salesAPI.convertOrder(converting._id, { ...form, amountPaid: +form.amountPaid || 0, confirmDispatch });
       setConverting(null);
       setToast(res.message);
       setTimeout(() => setToast(""), 3000);
@@ -333,12 +356,12 @@ export default function OrdersList({ navigate, view = "all" }) {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-        <PageTitle subtitle={isReadyView ? "Open orders marked ready. Convert an order to a sale when it is dispatched." : undefined}>
+        <PageTitle subtitle={isReadyView ? "Orders with one or more items ready to go. Convert an order to a sale once everything is dispatched." : undefined}>
           {isReadyView ? "Ready to Dispatch" : "All Orders"}
         </PageTitle>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           {!isReadyView && <Btn color="blue" onClick={() => navigate("dispatch-ready")}>Ready to Dispatch ({readyTotal})</Btn>}
-          <Btn color="cancel" onClick={() => downloadCSV(visibleOrders, [
+          <Btn color="cancel" onClick={() => downloadCSV(visibleOrders.map(o => ({ ...o, itemProgress: orderProgress(o).summary })), [
             { label: "Order No.", key: "orderNo" },
             { label: "Date", key: "date" },
             { label: "Customer", key: "customer.name" },
@@ -348,7 +371,7 @@ export default function OrdersList({ navigate, view = "all" }) {
             { label: "Advance (₹)", key: "amountPaid" },
             { label: "Promise Date", key: "promiseDate" },
             { label: "Expected Date", key: "expectedDate" },
-            { label: "Ready to Dispatch", key: "readyToDispatch" },
+            { label: "Item Progress", key: "itemProgress" },
             { label: "Status", key: "status" },
             { label: "Notes", key: "notes" },
           ], isReadyView ? "ready_to_dispatch" : "orders")}>Export CSV</Btn>
@@ -405,13 +428,15 @@ export default function OrdersList({ navigate, view = "all" }) {
           <tbody>
             {visibleOrders.length === 0 ? (
               <tr><td colSpan={10}>
-                <EmptyState text={sourceOrders.length ? "No orders match these filters." : isReadyView ? "No orders are marked ready to dispatch yet. Use “Mark Ready” on All Orders." : "No open orders."} />
+                <EmptyState text={sourceOrders.length ? "No orders match these filters." : isReadyView ? "No items are ready to dispatch yet. Set them under “Item Status” on All Orders." : "No open orders."} />
                 {activeFilterCount > 0 && <div style={{ textAlign: "center", marginTop: -36, paddingBottom: 28 }}><Btn sm color="cancel" onClick={clearFilters}>Clear filters</Btn></div>}
               </td></tr>
             ) : visibleOrders.map(order => {
               const balance = orderBalance(order);
               const refunded = (order.refunds || []).reduce((sum, r) => sum + r.amount, 0);
               const locked = !!order.refunds?.length;
+              const progress = orderProgress(order);
+              const open = order.status === "Open";
               return (
                 <tr key={order._id}
                   style={{ borderBottom: "1px solid #f1f3f9", opacity: order.status === "Cancelled" ? 0.62 : 1 }}
@@ -439,20 +464,25 @@ export default function OrdersList({ navigate, view = "all" }) {
                   <Td>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
                       {deliveryInfo(order).state === "overdue" && <Badge color="red">Overdue</Badge>}
-                      {order.readyToDispatch && order.status === "Open" && <Badge color="blue">Ready to dispatch</Badge>}
+                      {open && <button type="button" onClick={() => setStatusOrder(order)} title="View and update item status"
+                        style={{ background: "none", border: 0, padding: 0, cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+                        <Badge color={progress.color}>{progress.label}</Badge>
+                        <span style={{ display: "block", fontSize: 11, color: "#6b7392", margin: "4px 0 2px", whiteSpace: "nowrap" }}>{progress.dispatched} of {progress.total} items dispatched</span>
+                        {progress.part > 0 && <span style={{ display: "block", fontSize: 11, color: "#6b7392", whiteSpace: "nowrap" }}>{progress.part} partly dispatched</span>}
+                        {progress.ready > 0 && progress.state === "process" && <span style={{ display: "block", fontSize: 11, color: "#2f4b9a", fontWeight: 600, whiteSpace: "nowrap" }}>{progress.ready} ready to dispatch</span>}
+                      </button>}
                       <Badge color={STAGE_COLOR[orderStage(order)] || "gray"}>{ORDER_STAGES.find(st => st.value === orderStage(order))?.label}</Badge>
                     </div>
                     {refunded > 0 && <div style={{ color: "#b45309", fontWeight: 700, fontSize: 11, marginTop: 4 }}>Refunded {money(refunded)}</div>}
                   </Td>
                   <Td>
                     <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
-                      {order.status === "Open" && !order.readyToDispatch && (
-                        <Btn sm color="blue" disabled={markingId === order._id} onClick={() => setReady(order, true)}>Mark Ready</Btn>
-                      )}
-                      {order.status === "Open" && <Btn sm color="green" onClick={() => openConvert(order)}>{isReadyView ? "Dispatch & Convert" : "Convert"}</Btn>}
+                      {open && progress.state !== "dispatched" && <Btn sm color="blue" onClick={() => setStatusOrder(order)}>Item Status</Btn>}
+                      {open && (!isReadyView || progress.notReady === 0) && <Btn sm color="green" onClick={() => openConvert(order)}>Convert</Btn>}
                       <RowMenu items={[
                         { label: "View details", onClick: () => setViewing(order) },
-                        { label: "Move back to open (not ready)", hidden: !(order.readyToDispatch && order.status === "Open"), onClick: () => setReady(order, false) },
+                        { label: "Mark all items ready", hidden: !open || progress.notReady === 0, disabled: markingId === order._id, onClick: () => setReady(order, true) },
+                        { label: "Move ready items back", hidden: !(open && progress.ready > 0), disabled: markingId === order._id, onClick: () => setReady(order, false) },
                         { label: `Advance payments (${order.payments?.length || 0})`, onClick: () => setAdvanceOrder(order) },
                         { label: "Edit order", onClick: () => setEditing(order), disabled: locked, disabledReason: "Orders with refunds cannot be edited" },
                         { label: "Refunds", onClick: () => setRefundOrder(order) },
@@ -480,14 +510,19 @@ export default function OrdersList({ navigate, view = "all" }) {
 
       <Modal open={!!converting} onClose={() => !saving && setConverting(null)} title={`Convert ${converting?.orderNo || "Order"} to Sale`}>
         <div style={{ color: "#6b7392", fontSize: 12, marginBottom: 14 }}>The order will move to All Sales as a new sale dated below, and will be removed from this list.</div>
+        {mustConfirm && <label style={{ display: "flex", gap: 10, alignItems: "flex-start", background: "#fdf3e1", border: "1px solid #edd9a8", color: "#7a4d00", padding: 12, borderRadius: 8, marginBottom: 14, fontSize: 12.5, lineHeight: 1.5, cursor: "pointer" }}>
+          <input type="checkbox" checked={confirmDispatch} onChange={e => setConfirmDispatch(e.target.checked)} style={{ marginTop: 3 }} />
+          <span><strong>{convertPending.notReady} item{convertPending.notReady > 1 ? "s are" : " is"} not ready or dispatched yet.</strong> Converting marks every item as dispatched. Tick to confirm that everything has gone out.</span>
+        </label>}
         <FormGroup label="Sale Date"><FormInput type="date" value={form.date} onChange={e => setForm(p => ({ ...p, date: e.target.value }))} /></FormGroup>
         <FormGroup label="Payment Mode"><FormSelect value={form.paymentMode} onChange={e => setForm(p => ({ ...p, paymentMode: e.target.value }))}>{["Credit","Cash","UPI","Card","Bank Transfer","Cheque"].map(x => <option key={x}>{x}</option>)}</FormSelect></FormGroup>
         {converting?.amountPaid > 0 && <div style={{ background:"#f0faf5", border:"1px solid #a8e2c6", color:"#13734d", padding:10, borderRadius:7, marginBottom:10 }}>Order advance already received: <strong>₹{(+converting.amountPaid).toLocaleString("en-IN")}</strong></div>}
         <FormGroup label="Additional Amount Paid During Conversion"><FormInput type="number" min="0" value={form.amountPaid} onChange={e => setForm(p => ({ ...p, amountPaid: e.target.value }))} placeholder="0" /></FormGroup>
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}><Btn color="cancel" onClick={() => setConverting(null)}>Cancel</Btn><Btn color="green" disabled={saving} onClick={convert}>{saving ? "Converting..." : "Convert to Sale"}</Btn></div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}><Btn color="cancel" onClick={() => setConverting(null)}>Cancel</Btn><Btn color="green" disabled={saving || (mustConfirm && !confirmDispatch)} onClick={convert}>{saving ? "Converting..." : "Convert to Sale"}</Btn></div>
       </Modal>
       {editing && <OrderEditModal order={editing} onClose={() => setEditing(null)} onDone={edited} />}
-      {viewing && <TransactionDetailsModal record={viewing} type="order" onClose={() => setViewing(null)} />}
+      {viewing && <TransactionDetailsModal record={viewing} type="order" onClose={() => setViewing(null)} onItemStatus={viewing.status === "Open" ? () => setStatusOrder(viewing) : undefined} />}
+      {statusOrder && <OrderItemStatus key={statusOrder._id} order={statusOrder} onSaved={itemsSaved} onClose={() => setStatusOrder(null)} />}
       {refundOrder && <RefundModal kind="orders" record={refundOrder} isAdmin={isAdmin} onClose={()=>setRefundOrder(null)} onDone={message=>{setToast(message);setTimeout(()=>setToast(""),4000);load();}} />}
       {advanceOrder && <OrderAdvanceModal order={advanceOrder} isAdmin={isAdmin} onEditPayment={payment=>setEditingPayment({order:advanceOrder,payment})} onDeletePayment={async payment=>{if(!confirm(`Delete payment ₹${(+payment.amount||0).toLocaleString("en-IN")}? This will recalculate the order, linked sale and customer advance.`))return;try{const response=await salesAPI.deleteOrderPayment(advanceOrder._id,payment._id);setAdvanceOrder(response.data);setToast(response.message);setTimeout(()=>setToast(""),3000);load();}catch(err){alert(err.message);}}} onClose={() => setAdvanceOrder(null)} onDone={advanceAdded} />}
       {editingPayment && <OrderPaymentEditModal order={editingPayment.order} payment={editingPayment.payment} onClose={()=>setEditingPayment(null)} onDone={response=>{setEditingPayment(null);setAdvanceOrder(response.data);setToast(response.message);setTimeout(()=>setToast(""),3000);load();}} />}

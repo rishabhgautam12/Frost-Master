@@ -27,6 +27,8 @@ const {
   deleteOrderPaymentRecord,
   convertOrderToSale,
   setOrderReady,
+  updateOrderItems,
+  undoOrderDispatch,
   getQuotations,
   createQuotation,
   updateQuotation,
@@ -55,6 +57,8 @@ router.put("/orders/:id/payments/:paymentId", protectRefundHistory("orders"), up
 router.delete("/orders/:id/payments/:paymentId", protectRefundHistory("orders"), deleteOrderPaymentRecord);
 router.post("/orders/:id/convert", convertOrderToSale);
 router.patch("/orders/:id/ready", setOrderReady);
+router.patch("/orders/:id/items", updateOrderItems);
+router.delete("/orders/:id/items/:itemId/dispatches/:dispatchId", undoOrderDispatch);
 router.get("/", getSales);
 router.get("/gst-report", getGSTReport);
 router.get("/staff-report", getStaffSalesReport);

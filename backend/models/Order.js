@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { applyRoundOff } = require("../utils/roundOff");
+const { ITEM_STATUSES } = require("../utils/orderItems");
 
 const orderPaymentSchema = new mongoose.Schema({
   refundedAmount: { type: Number, min: 0, default: 0 },
@@ -32,6 +33,25 @@ const orderItemSchema = new mongoose.Schema({
   transportGstRate: { type: Number, default: 0 },
   transportGstAmount: { type: Number, default: 0 },
   productType: { type: String, enum: ["Manufacturing", "Imported"], default: "Manufacturing" },
+  // Item tracking. Left empty on older orders; see utils/orderItems.js.
+  supplyStatus: { type: String, enum: ITEM_STATUSES },
+  dispatchedQty: { type: Number, default: 0, min: 0 },
+  dispatches: { type: [new mongoose.Schema({
+    qty: { type: Number, required: true, min: 0 },
+    date: { type: Date, required: true },
+    notes: { type: String, trim: true },
+    byName: String,
+    statusBefore: String,
+    sale: { type: mongoose.Schema.Types.ObjectId, ref: "Sale" }, // set when dispatched by converting the order
+  })], default: [] },
+  statusHistory: { type: [new mongoose.Schema({
+    status: { type: String, required: true },
+    qty: Number,
+    notes: { type: String, trim: true },
+    at: { type: Date, default: Date.now },
+    by: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    byName: String,
+  })], default: [] },
 });
 
 const orderSchema = new mongoose.Schema({

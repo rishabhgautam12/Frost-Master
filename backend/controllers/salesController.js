@@ -6,6 +6,7 @@ const Customer = require("../models/Customer");
 const Employee = require("../models/Employee");
 const { createdChanges, logActivity, toChanges } = require("../utils/auditLogger");
 
+const { READY, DISPATCHED, remainingQty, itemStatus, materialize, setStatus, dispatchItem, undoDispatch, syncReady, carryTracking } = require("../utils/orderItems");
 const saleFields = ["invoiceNo", "customer", "customerName", "soldBy", "soldByName", "saleType", "paymentMode", "date", "items", "subtotal", "totalDiscount", "totalGST", "grandTotal", "amountPaid", "amountDue", "isInterState", "notes", "status"];
 const purchaseFields = ["purchaseNo", "vendor", "invoiceNo", "date", "items", "subtotal", "billingSubtotal", "transportTotal", "totalGST", "grandTotal", "amountPaid", "payments", "paymentMode", "notes", "status"];
 
@@ -605,7 +606,10 @@ exports.updateOrder = async (req, res) => {
     if (expectedDate !== undefined) order.expectedDate = expectedDate ? new Date(expectedDate) : undefined;
     if (Array.isArray(items)) {
       if (!items.length) return res.status(400).json({ success: false, message: "Add at least one order item." });
-      order.items = await buildSaleItems(items);
+      const built = await buildSaleItems(items);
+      if (order.status === "Open" && order.readyToDispatch) materialize(order);
+      order.items = carryTracking(order, items, built, req.user);
+      if (order.status === "Open") syncReady(order, req.user);
     }
     if (customer !== undefined) order.customer = customer || undefined;
     if (customerName !== undefined) order.customerName = customerName;
@@ -639,10 +643,21 @@ exports.updateOrder = async (req, res) => {
       changes: toChanges(before, order, ["customer", "customerName", "saleType", "paymentMode", "date", "promiseDate", "expectedDate", "items", "grandTotal", "isInterState", "notes", "invoiceDetails"]),
     });
     res.json({ success: true, data: order, message: "Order updated successfully" });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 };
 
-// PATCH mark an open order ready (or not ready) to dispatch
+async function populateOrder(order) {
+  await order.populate("customer", "name phone");
+  await order.populate("salesEmployee", "name role incentivePercent");
+  await order.populate("convertedSale", "invoiceNo date");
+  await order.populate("items.product", "name modelNumber hsnCode");
+}
+function orderError(res, err) {
+  if (err.name === "VersionError") return res.status(409).json({ success: false, message: "This order was just changed by someone else. Refresh and try again." });
+  res.status(err.status || 500).json({ success: false, message: err.message });
+}
+
+// PATCH mark every remaining item of an open order ready (or not ready) to dispatch
 exports.setOrderReady = async (req, res) => {
   try {
     const order = await Order.findById(req.params.id);
@@ -650,20 +665,76 @@ exports.setOrderReady = async (req, res) => {
     if (order.status !== "Open")
       return res.status(400).json({ success: false, message: "Only open orders can be marked ready to dispatch." });
     const ready = req.body.ready !== false;
-    order.readyToDispatch = ready;
-    order.readyAt = ready ? new Date() : undefined;
-    order.readyByName = ready ? (req.user?.name || req.user?.username || "Staff") : undefined;
+    materialize(order);
+    for (const item of order.items.filter(remainingQty)) {
+      if (ready) setStatus(item, READY, req.user);
+      else if (item.supplyStatus === READY) {
+        // Go back to what each item was doing before it was marked ready.
+        const earlier = [...item.statusHistory].reverse().find(h => ![READY, DISPATCHED].includes(h.status));
+        setStatus(item, earlier?.status || "Pending", req.user);
+      }
+    }
+    if (ready && !order.items.some(remainingQty))
+      return res.status(400).json({ success: false, message: "Every item in this order is already dispatched." });
+    syncReady(order, req.user);
     await order.save();
-    await order.populate("customer", "name phone");
-    await order.populate("convertedSale", "invoiceNo date");
-    await order.populate("items.product", "name modelNumber hsnCode");
+    await populateOrder(order);
     await logActivity(req, {
       action: "updated", entityType: "Order", entityId: order._id, entityLabel: order.orderNo,
       summary: ready ? `Marked order ${order.orderNo} ready to dispatch` : `Moved order ${order.orderNo} back from ready to dispatch`,
       changes: [{ field: "readyToDispatch", before: !ready, after: ready }],
     });
     res.json({ success: true, data: order, message: ready ? `${order.orderNo} is ready to dispatch` : `${order.orderNo} moved back to open orders` });
-  } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+  } catch (err) { orderError(res, err); }
+};
+
+// PATCH item status and dispatch quantities for one or more lines of an open order.
+// Body: { updates: [{ item, status, qty?, date?, notes? }] }; all of them are saved, or none.
+exports.updateOrderItems = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: "Order not found" });
+    if (order.status !== "Open") return res.status(400).json({ success: false, message: "Item status can only be changed on open orders." });
+    const updates = Array.isArray(req.body.updates) ? req.body.updates : [];
+    materialize(order);
+    const changes = [];
+    for (const { item: id, status, qty, date, notes } of updates) {
+      const item = order.items.id(id);
+      if (!item) return res.status(400).json({ success: false, message: "An item was changed by someone else. Refresh and try again." });
+      const before = item.supplyStatus, note = String(notes || "").trim() || undefined;
+      const label = item.productName || "Item";
+      if (status === DISPATCHED) {
+        const sent = +item.dispatchedQty || 0;
+        dispatchItem(item, { qty, date, notes: note }, req.user);
+        changes.push({ field: `${label} dispatched`, before: `${sent} of ${item.qty}`, after: `${item.dispatchedQty} of ${item.qty}` });
+      } else if (setStatus(item, status, req.user, note)) changes.push({ field: `${label} status`, before, after: status });
+    }
+    if (!changes.length) return res.status(400).json({ success: false, message: "Nothing was changed." });
+    syncReady(order, req.user);
+    await order.save();
+    await populateOrder(order);
+    await logActivity(req, { action: "updated", entityType: "Order", entityId: order._id, entityLabel: order.orderNo, summary: `Updated item status in ${order.orderNo}`, changes });
+    res.json({ success: true, data: order, message: `${changes.length} item update${changes.length > 1 ? "s" : ""} saved for ${order.orderNo}` });
+  } catch (err) { orderError(res, err); }
+};
+
+exports.undoOrderDispatch = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: "Order not found" });
+    if (order.status !== "Open") return res.status(400).json({ success: false, message: "Dispatches can only be undone on open orders." });
+    const item = order.items.id(req.params.itemId);
+    const dispatch = item?.dispatches.id(req.params.dispatchId);
+    if (!dispatch) return res.status(404).json({ success: false, message: "Dispatch entry not found. Refresh and try again." });
+    const before = item.dispatchedQty;
+    materialize(order);
+    undoDispatch(item, dispatch, req.user);
+    syncReady(order, req.user);
+    await order.save();
+    await populateOrder(order);
+    await logActivity(req, { action: "updated", entityType: "Order", entityId: order._id, entityLabel: order.orderNo, summary: `Undid a dispatch in ${order.orderNo}`, changes: [{ field: `${item.productName || "Item"} dispatched`, before, after: item.dispatchedQty }] });
+    res.json({ success: true, data: order, message: "Dispatch entry undone" });
+  } catch (err) { orderError(res, err); }
 };
 
 exports.payForOrder = async (req, res) => {
@@ -793,6 +864,11 @@ exports.convertOrderToSale = async (req, res) => {
     if (!order) return res.status(404).json({ success: false, message: "Order not found" });
     if (order.status !== "Open")
       return res.status(400).json({ success: false, message: `Only open orders can be converted. Current status: ${order.status}` });
+    // Converting means everything has gone out. If staff are tracking items that are not ready yet, make them confirm.
+    const unfinished = order.items.filter(item => remainingQty(item) && itemStatus(order, item) !== READY);
+    const tracked = order.items.some(item => item.supplyStatus && item.supplyStatus !== "Pending");
+    if (tracked && unfinished.length && req.body.confirmDispatch !== true)
+      return res.status(400).json({ success: false, message: `${unfinished.length} item${unfinished.length > 1 ? "s are" : " is"} not ready or dispatched yet. Confirm that everything has been dispatched before converting.` });
     const additionalAmountPaid = +req.body.amountPaid || 0;
     const conversionRemaining = Math.max(0, order.grandTotal - (+order.amountPaid || 0));
     const conversionApplied = Math.min(additionalAmountPaid, conversionRemaining);
@@ -830,6 +906,10 @@ exports.convertOrderToSale = async (req, res) => {
         $inc: { totalBilled: sale.grandTotal, totalReceived: sale.amountPaid, advanceBalance: conversionAdvance },
       });
     }
+    order.items.filter(remainingQty).forEach(item => {
+      item.supplyStatus = itemStatus(order, item);
+      dispatchItem(item, { sale: sale._id, notes: `Converted to sale ${sale.invoiceNo}` }, req.user);
+    });
     order.status = "Converted";
     order.convertedSale = sale._id;
     order.convertedAt = sale.date;
@@ -924,6 +1004,14 @@ exports.deleteSale = async (req, res) => {
         { _id: sale.sourceOrder, convertedSale: sale._id },
         { $set: { status: "Open" }, $unset: { convertedSale: 1, convertedAt: 1 } }
       );
+      // Items sent out by this conversion go back to the status they had; earlier dispatches stay.
+      const order = await Order.findById(sale.sourceOrder);
+      const entries = (order?.items || []).flatMap(item => item.dispatches.filter(d => String(d.sale) === String(sale._id)).map(d => [item, d]));
+      if (order?.status === "Open" && entries.length) {
+        entries.forEach(([item, dispatch]) => undoDispatch(item, dispatch, req.user, `Sale ${sale.invoiceNo} deleted`));
+        syncReady(order, req.user);
+        await order.save();
+      }
     }
     await Sale.findByIdAndDelete(sale._id);
     await logActivity(req, {
