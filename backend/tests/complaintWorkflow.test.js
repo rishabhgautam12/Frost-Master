@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const Complaint = require("../models/Complaint");
 const Employee = require("../models/Employee");
+const Order = require("../models/Order");
 const Sale = require("../models/Sale");
 const audit = require("../utils/auditLogger");
 audit.logActivity = async () => {};
@@ -12,7 +13,7 @@ test("service ticket lifecycle, validation and preserved reassignment history", 
   const employee1 = { _id:new mongoose.Types.ObjectId(), name:"Technician A", status:"Active" };
   const employee2 = { _id:new mongoose.Types.ObjectId(), name:"Technician B", status:"Active" };
   let stored;
-  const originals = { create:Complaint.create, find:Complaint.findById, employee:Employee.findById, sale:Sale.findById };
+  const originals = { create:Complaint.create, find:Complaint.findById, employee:Employee.findById, sale:Sale.findById, order:Order.findById };
   Complaint.create = async fields => { stored = new Complaint(fields); await stored.validate(); stored.save = async () => { await stored.validate(); return stored; }; return stored; };
   Complaint.findById = async () => stored;
   Employee.findById = async id => [employee1,employee2].find(e => String(e._id) === String(id));
@@ -75,5 +76,24 @@ test("service ticket lifecycle, validation and preserved reassignment history", 
     assert.equal(stored.invoiceNo,"INV-TEST-123");
     assert.equal(stored.productName,"Invoice TV");
     assert.equal(stored.partyName,"Invoice customer");
-  } finally { Complaint.create=originals.create; Complaint.findById=originals.find; Employee.findById=originals.employee; Sale.findById=originals.sale; }
+
+    const lines = [1, 3].map(qty => ({ _id:new mongoose.Types.ObjectId(), product:{ _id:productId, name:"Freezer" }, productName:`Freezer line ${qty}`, qty }));
+    const order = { _id:new mongoose.Types.ObjectId(), orderNo:"ORD-TEST-1", date:new Date("2026-01-01"), customer:{ name:"Order customer" }, convertedSale:{ invoiceNo:"INV-TEST-9" }, items:lines };
+    Order.findById = () => ({ populate() { return this; }, then(resolve) { return Promise.resolve(order).then(resolve); } });
+    const raise = extra => call(controller.createComplaint,{ referenceType:"Order", referenceId:order._id, item:lines[1]._id, complaint:"Not cooling", receivedAt:"2026-01-02T09:00:00Z", ...extra });
+    assert.equal((await raise({ item:undefined })).code,400);
+    assert.equal((await raise({ affectedQty:4 })).code,400);
+    assert.equal((await raise({ dueDate:"2026-01-01" })).code,400);
+    assert.equal((await raise({ affectedQty:2, dueDate:"2026-01-05", category:"Cooling Issue" })).code,201);
+    assert.equal(stored.orderNo,"ORD-TEST-1");
+    assert.equal(stored.invoiceNo,"INV-TEST-9");
+    assert.equal(stored.productName,"Freezer line 3"); // same product twice: the chosen line wins
+    assert.equal((await call(controller.addTimelineEvent,{ type:"Work Started" })).code,400);
+    assert.equal((await call(controller.addTimelineEvent,{ type:"Assigned", employee:employee1._id })).success,true);
+    assert.equal((await call(controller.addTimelineEvent,{ type:"Work Started" })).success,true);
+    assert.equal(stored.stage,"In Progress");
+    assert.equal((await call(controller.updateComplaint,{ priority:"Urgent" })).success,true);
+    assert.equal(stored.timeline.at(-1).type,"Details Updated");
+    assert.equal((await call(controller.updateComplaint,{ priority:"Low" },false)).code,403);
+  } finally { Complaint.create=originals.create; Complaint.findById=originals.find; Employee.findById=originals.employee; Sale.findById=originals.sale; Order.findById=originals.order; }
 });

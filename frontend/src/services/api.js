@@ -117,6 +117,8 @@ export const complaintAPI = {
   getEmployees: () => request("/complaints/employees"),
   addEvent: (id, body) => request(`/complaints/${id}/timeline`, { method: "POST", body: JSON.stringify(body) }),
   getAll:        (params = {}) => request(`/complaints?${new URLSearchParams(params)}`),
+  searchReferences: (search)  => request(`/complaints/references?${new URLSearchParams({ search })}`),
+  update:        (id, body)    => request(`/complaints/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   lookupInvoice: (params)      => request(`/complaints/invoice?${new URLSearchParams(params)}`),
   create:        (body)        => request("/complaints", { method: "POST", body: JSON.stringify(body) }),
   solve:         (id, body)    => request(`/complaints/${id}/solve`, { method: "PATCH", body: JSON.stringify(body) }),

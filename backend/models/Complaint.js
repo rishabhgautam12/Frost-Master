@@ -1,10 +1,18 @@
 const mongoose = require("mongoose");
 
+const CATEGORIES = ["Not Working", "Cooling Issue", "Damaged in Transit", "Body / Finish Defect", "Wrong Item", "Missing Parts", "Installation", "Other"];
+
 const complaintSchema = new mongoose.Schema({
   complaintNo: { type: String, unique: true },
-  referenceType: { type: String, enum: ["External", "Sale", "Purchase"], default: "External" },
+  referenceType: { type: String, enum: ["External", "Order", "Sale", "Purchase"], default: "External" },
   referenceId: { type: mongoose.Schema.Types.ObjectId },
+  orderNo: { type: String, trim: true },
   invoiceNo: { type: String, trim: true },
+  // The exact order/invoice line the complaint is about, and how many units are affected.
+  referenceItem: { type: mongoose.Schema.Types.ObjectId },
+  affectedQty: { type: Number, min: 1 },
+  category: { type: String, enum: CATEGORIES, default: "Other" },
+  dueDate: { type: Date },
   externalComplaintNo: { type: String, trim: true },
   source: { type: String, enum: ["Email", "Phone", "Walk-in", "Other"], default: "Email" },
   emailReference: { type: String, trim: true },
@@ -53,9 +61,16 @@ const complaintSchema = new mongoose.Schema({
 
 complaintSchema.pre("save", async function (next) {
   if (!this.complaintNo) {
-    this.complaintNo = `CMP-${new Date().getFullYear()}-${this._id.toString().slice(-12).toUpperCase()}`;
+    const prefix = `CMP-${new Date().getFullYear()}-`;
+    // Older tickets end in a 12-character code; only short running numbers are counted.
+    const latest = await mongoose.model("Complaint").findOne({ complaintNo: { $regex: `^${prefix}\\d{4,6}$` } })
+      .sort({ complaintNo: -1 }).collation({ locale: "en", numericOrdering: true }).select("complaintNo").lean();
+    const sequence = latest ? +latest.complaintNo.slice(prefix.length) + 1 : 1;
+    this.complaintNo = `${prefix}${String(sequence).padStart(4, "0")}`;
   }
   next();
 });
+
+complaintSchema.index({ referenceId: 1 });
 
 module.exports = mongoose.model("Complaint", complaintSchema);

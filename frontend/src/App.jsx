@@ -42,7 +42,7 @@ const bcNames = {
   "sale-create":     "Create Sale",   "sales-list":       "All Sales",
   "order-create":    "Create Order",  "orders-list":      "All Orders",  "dispatch-ready": "Ready to Dispatch",
   "quotation-create":"Create Quotation", "quotations-list":"Quotations",
-  "complaints-active":"Active Complaints", "complaints-solved":"Solved Complaints",
+  "complaints-active":"Active Complaints", "complaints-solved":"Closed Complaints",
   "purchase-create": "Create Purchase","purchases-list":  "All Purchases",
   "gst-report":      "GST Report",    "sales-report":     "Sales Report",
   "staff-sales-report":"Staff Sales Report",

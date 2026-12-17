@@ -248,6 +248,7 @@ export default function OrdersList({ navigate, view = "all" }) {
   const [editingPayment, setEditingPayment] = useState(null);
   const [refundOrder, setRefundOrder] = useState(null);
   const isAdmin = currentUser()?.role === "admin";
+  const canComplaints = isAdmin || currentUser()?.permissions?.complaints_view;
   const [form, setForm] = useState({ date: today(), paymentMode: "Credit", amountPaid: "" });
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
@@ -455,6 +456,7 @@ export default function OrdersList({ navigate, view = "all" }) {
                         { label: `Advance payments (${order.payments?.length || 0})`, onClick: () => setAdvanceOrder(order) },
                         { label: "Edit order", onClick: () => setEditing(order), disabled: locked, disabledReason: "Orders with refunds cannot be edited" },
                         { label: "Refunds", onClick: () => setRefundOrder(order) },
+                        { label: "Service / Complaints", hidden: !canComplaints, onClick: () => { sessionStorage.setItem("complaintTarget", JSON.stringify({ referenceId: order._id, orderNo: order.orderNo })); navigate("complaints-active"); } },
                       ]} />
                     </div>
                   </Td>

@@ -46,7 +46,7 @@ const navConfig = [
     label: "Complaints", key: "complaints", icon: "message",
     items: [
       { label: "Active Complaints", page: "complaints-active", perm: "complaints_view" },
-      { label: "Solved Complaints", page: "complaints-solved", perm: "complaints_view" },
+      { label: "Closed Complaints", page: "complaints-solved", perm: "complaints_view" },
     ],
   },
   {

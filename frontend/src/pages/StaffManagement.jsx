@@ -59,7 +59,7 @@ const PERMISSION_GROUPS = [
     group: "Complaints",
     perms: [
       { key: "complaints_view", label: "View Complaints" },
-      { key: "complaints_manage", label: "Add / Solve Complaints" },
+      { key: "complaints_manage", label: "Register / Update Complaints" },
     ],
   },
   {
